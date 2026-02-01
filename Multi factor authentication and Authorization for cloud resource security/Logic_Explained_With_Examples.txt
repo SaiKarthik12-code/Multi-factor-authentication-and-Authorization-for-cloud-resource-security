@@ -1,0 +1,232 @@
+================================================================================
+   MULTI-FACTOR AUTHENTICATION & DR-TBAC – LOGIC EXPLAINED WITH EXAMPLES
+================================================================================
+
+This document explains the main logics of the application in plain language,
+with step-by-step examples and calculations.
+
+================================================================================
+PART 1: MULTI-FACTOR AUTHENTICATION (MFA) LOGIC
+================================================================================
+
+1.1 WHAT MFA MEANS HERE
+-----------------------
+A user must prove identity in multiple ways before being allowed in:
+  - Something they KNOW (username + PIN)
+  - Something they HAVE (fingerprint, authenticator app for TOTP)
+  - Something they ARE (face)
+
+Registration captures these factors once. Login checks them every time.
+
+1.2 REGISTRATION FLOW (4 STEPS)
+-------------------------------
+
+Step 1 – Personal info
+  - User enters: username, PIN (4-digit), name, email, phone.
+  - System checks: username is unique and not "admin".
+  - Stored in session only (not in DB yet).
+
+Step 2 – Face
+  - User captures or uploads a face image.
+  - System: computes face encoding (128-dim), encrypts it, stores in temp + session.
+  - Not in DB until step 3 completes.
+
+Step 3 – Fingerprint
+  - User uploads fingerprint image.
+  - System: encrypts image, stores in temp.
+  - Then: creates user in DB (username, hashed PIN, name, email, phone),
+          stores encrypted face + fingerprint in user row,
+          generates TOTP secret and stores in session.
+  - Redirects to Step 4.
+
+Step 4 – TOTP (Authenticator app)
+  - System shows QR code (encodes TOTP secret for an app like Google Authenticator).
+  - User scans QR, gets 6-digit code from app, enters it.
+  - System: verifies code with TOTP (pyotp); if valid, saves TOTP secret to user in DB.
+  - Session cleared; user redirected to login.
+
+Example (conceptual):
+  - User "alice" completes steps 1–4.
+  - DB now has: user alice with password_hash(PIN), face_template (encrypted),
+    fingerprint_template (encrypted), totp_secret.
+  - Next time alice can only log in by passing all login factors.
+
+1.3 LOGIN FLOW (4 STEPS)
+------------------------
+
+Step 1 – Credentials
+  - User enters username + PIN.
+  - If username/password match ADMIN_USERNAME/ADMIN_PASSWORD → admin session, redirect to admin dashboard (no further MFA).
+  - Else: verify_password(username, PIN). If valid, store login_username, login_user_id in session; go to step 2.
+
+Step 2 – Fingerprint
+  - User uploads fingerprint image.
+  - System: gets stored fingerprint for user from DB, decrypts, compares with uploaded image (ORB match).
+  - If match (e.g. good_matches >= 20) → step 3. Else → error.
+
+Step 3 – TOTP
+  - User enters 6-digit code from authenticator app.
+  - System: get_user_totp(user_id), verify_totp_code(secret, code) with valid_window=1.
+  - If valid → step 4. Else → error.
+
+Step 4 – Face + PIN
+  - User captures/uploads face and re-enters PIN.
+  - System: get face encoding from DB, authenticate_face_from_image(uploaded, stored); verify PIN again.
+  - If both OK → create_session(); redirect to dashboard.
+
+Example (conceptual):
+  - alice enters username "alice", PIN "1234" → step 2.
+  - Uploads fingerprint → match → step 3.
+  - Enters TOTP "482917" → valid → step 4.
+  - Uploads face, re-enters "1234" → face match + PIN OK → session created → dashboard.
+
+1.4 ADMIN LOGIN (NO MFA)
+------------------------
+  - Admin goes to /admin/login, enters ADMIN_USERNAME and ADMIN_PASSWORD.
+  - No fingerprint, TOTP, or face. If credentials match → admin session → /admin dashboard.
+
+================================================================================
+PART 2: DR-TBAC (TRUST-BASED AUTHORIZATION) LOGIC
+================================================================================
+
+2.1 CONCEPTS
+------------
+  - Trust score: One number per user, between 0.0 and 1.0. Stored in table user_trust (user_id, trust_value).
+  - Threshold: For each permission level (e.g. low, medium, high), a minimum trust required. Stored in table thresholds (level, threshold).
+  - Rule: Access to a resource at a given level is GRANTED only if:
+            current_trust >= threshold for that level
+          Otherwise access is DENIED.
+
+2.2 WHERE THE NUMBERS COME FROM
+-------------------------------
+
+  - New user: When a user is created, a row is inserted in user_trust with trust_value = 0.5.
+  - Thresholds: Set at DB init (or by admin). Example defaults:
+
+      level   | threshold
+      --------+----------
+      low     | 0.30
+      medium  | 0.50
+      high    | 0.70
+
+  - Trust does NOT change when the user only views the dashboard. It changes ONLY when the user submits a "Request Resource Access" and the system processes it.
+
+2.3 AUTHORIZATION RULE (DECISION)
+----------------------------------
+
+  When user requests access to a resource with permission_level L:
+
+    allowed = (current_trust >= threshold(L))
+
+  Examples (with default thresholds):
+    - current_trust = 0.45, request "medium" (threshold 0.50):  0.45 >= 0.50 → FALSE → DENIED.
+    - current_trust = 0.50, request "medium" (threshold 0.50):  0.50 >= 0.50 → TRUE  → GRANTED.
+    - current_trust = 0.60, request "low" (threshold 0.30):    0.60 >= 0.30 → TRUE  → GRANTED.
+
+2.4 TRUST UPDATE AFTER EACH REQUEST
+-----------------------------------
+
+  After deciding GRANT or DENY, the system updates the user's trust:
+
+  - If ACCESS WAS GRANTED:
+      new_trust = current_trust + 0.05   (capped at 1.0)
+      Formula: new_trust = min(1.0, current_trust + 0.05)
+
+  - If ACCESS WAS DENIED:
+      new_trust = current_trust - 0.05   (floored at 0.0)
+      Formula: new_trust = max(0.0, current_trust - 0.05)
+
+  This new value is saved in user_trust and shown as "Current Trust Score" on the next dashboard view.
+
+================================================================================
+PART 3: WORKED EXAMPLE WITH CALCULATIONS (DR-TBAC)
+================================================================================
+
+Assume default thresholds:
+  low    = 0.30
+  medium = 0.50
+  high   = 0.70
+
+User "Bob" has just registered. His initial trust = 0.50.
+
+--- Request 1: Bob requests "low" ---
+  current_trust   = 0.50
+  threshold(low)  = 0.30
+  Check:          0.50 >= 0.30  →  YES  →  ACCESS GRANTED
+
+  Trust update (granted):
+    new_trust = 0.50 + 0.05 = 0.55
+  Saved: user_trust.trust_value = 0.55
+
+--- Request 2: Bob requests "high" ---
+  current_trust   = 0.55  (from previous request)
+  threshold(high) = 0.70
+  Check:          0.55 >= 0.70  →  NO   →  ACCESS DENIED
+
+  Trust update (denied):
+    new_trust = 0.55 - 0.05 = 0.50
+  Saved: user_trust.trust_value = 0.50
+
+--- Request 3: Bob requests "medium" ---
+  current_trust    = 0.50
+  threshold(medium)= 0.50
+  Check:           0.50 >= 0.50  →  YES  →  ACCESS GRANTED
+
+  Trust update (granted):
+    new_trust = 0.50 + 0.05 = 0.55
+  Saved: user_trust.trust_value = 0.55
+
+--- Request 4: Bob requests "high" again ---
+  current_trust   = 0.55
+  threshold(high) = 0.70
+  Check:          0.55 >= 0.70  →  NO   →  ACCESS DENIED
+
+  Trust update (denied):
+    new_trust = 0.55 - 0.05 = 0.50
+  Saved: user_trust.trust_value = 0.50
+
+SUMMARY TABLE (Bob's first 4 requests)
+--------------------------------------
+  Request # | Permission | trust_before | threshold | Compare        | Result  | trust_after
+  ----------+------------+--------------+-----------+----------------+---------+-------------
+  1         | low        | 0.50         | 0.30      | 0.50 >= 0.30   | GRANTED | 0.55
+  2         | high       | 0.55         | 0.70      | 0.55 >= 0.70   | DENIED  | 0.50
+  3         | medium     | 0.50         | 0.50      | 0.50 >= 0.50   | GRANTED | 0.55
+  4         | high       | 0.55         | 0.70      | 0.55 >= 0.70   | DENIED  | 0.50
+
+CALCULATION FORMULAS USED
+-------------------------
+  - Decision:   allowed = (trust_before >= threshold)
+  - If granted: trust_after = min(1.0, trust_before + 0.05)
+  - If denied:  trust_after = max(0.0, trust_before - 0.05)
+
+================================================================================
+PART 4: EDGE CASES & NOTES
+================================================================================
+
+  - Trust at 1.0, access granted: new_trust = min(1.0, 1.0 + 0.05) = 1.0 (stays capped).
+  - Trust at 0.0, access denied: new_trust = max(0.0, 0.0 - 0.05) = 0.0 (stays floored).
+  - If a user has no row in user_trust (legacy), the code treats trust as 0.5 when reading.
+  - Thresholds are configuration; they are not computed from user behaviour in this demo.
+  - Each resource request is re-authorized: having a session does not guarantee access; trust vs threshold is checked every time.
+
+================================================================================
+PART 5: WHERE THIS HAPPENS IN CODE
+================================================================================
+
+  MFA / Registration & Login:
+    - app.py: routes /register, /login, /admin/login; helpers verify_totp_code, get_totp_uri.
+    - storage/db.py: create_user, verify_password, get_user_totp, update_user_totp,
+                     store_face_biometric, get_face_biometric, store_fingerprint_biometric, get_fingerprint_biometric.
+
+  DR-TBAC:
+    - Reading trust:       storage/db.py  → get_user_trust(user_id)
+    - Reading thresholds:  storage/db.py  → get_all_thresholds()
+    - Deciding access:     app.py         → check_authorization(user_id, permission_level)
+    - Updating trust:      storage/db.py  → update_trust_on_grant() / update_trust_on_deny()
+    - Request handling:    app.py         → POST /request-service (request_service)
+    - Dashboard display:   templates/dashboard.html (trust and thresholds from backend)
+
+================================================================================
+                              END OF DOCUMENT
+================================================================================

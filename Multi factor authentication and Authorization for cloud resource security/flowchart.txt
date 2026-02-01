@@ -1,0 +1,121 @@
+Multi-Factor Authentication and Authorization for Cloud Resource Security
+=========================================================================
+
+1. User Registration with Multi-Factor Authentication
+
+	- Step 1 – Personal Information:
+		- User enters username, password (4-digit PIN), name, email, phone number.
+		- System validates username is unique and not reserved (e.g. admin).
+		- No account is created yet; data is held in session until all MFA steps complete.
+
+	- Step 2 – Face Registration (MFA):
+		- User positions face in front of camera (or uploads face image).
+		- System captures face image and using VGGNet (VGG-Face) generates embeddings.
+		- Face data is encrypted (AES) and stored temporarily for final account creation.
+
+	- Step 3 – Fingerprint Registration (MFA):
+		- User uploads fingerprint image.
+		- System encrypts fingerprint data and stores it temporarily.
+		- After successful fingerprint step:
+			- System creates user account in database.
+			- Face and fingerprint biometrics are stored securely (encrypted) for the new user.
+			- System generates a TOTP secret for the authenticator app.
+
+	- Step 4 – Authenticator App (TOTP):
+		- System displays QR code for TOTP setup (e.g. Google Authenticator, Authy).
+		- User scans QR code and enters the 6-digit code from the app.
+		- System verifies TOTP code and stores TOTP secret for the user.
+		- Registration is complete; user is redirected to login.
+
+	- All biometric and credential data is encrypted using AES before storage.
+	- Registration is complete only after all four steps (personal info, face, fingerprint, TOTP) are successfully completed.
+
+
+2. User Login with Multi-Factor Authentication
+
+	- Step 1 – Credentials:
+		- User enters username and password (4-digit PIN).
+		- System verifies credentials. If invalid, access is denied and failed attempt is logged.
+
+	- Step 2 – Fingerprint Authentication:
+		- User uploads fingerprint image.
+		- System decrypts stored fingerprint and compares with provided fingerprint.
+		- If fingerprint matches, proceed to next step; else, deny access and log failure.
+
+	- Step 3 – TOTP (Authenticator App):
+		- User enters 6-digit code from authenticator app.
+		- System verifies code against stored TOTP secret.
+		- If valid, proceed to next step; else, deny access and log failure.
+
+	- Step 4 – Face Authentication and PIN:
+		- User positions face in front of camera (or uploads face image).
+		- System captures face and using VGGNet compares with registered face embeddings.
+		- If face matches, user enters 4-digit PIN again for final verification.
+		- If face and PIN both pass, login succeeds; else, deny access (spoofing attempts logged).
+
+	- All four factors (credentials, fingerprint, TOTP, face + PIN) must pass for successful login.
+	- Upon successful authentication, a session is created and user is redirected to the user dashboard (trust-based cloud resource access).
+	- If user is an admin (e.g. admin/admin), they may bypass MFA via dedicated admin login and are redirected to admin dashboard.
+
+
+3. Admin Login
+
+	- Admin accesses dedicated Admin Login route (e.g. /admin/login).
+	- Admin enters username and password (default: admin / admin).
+	- System validates admin credentials (no MFA required for admin login).
+	- Upon success, session is created and admin is redirected to admin dashboard.
+	- Admin dashboard is not accessible to regular users; non-admin users are redirected to user dashboard.
+
+
+4. User Dashboard – Trust-Based Authorization for Cloud Resources
+
+	- Authenticated user sees:
+		- Current trust score (0.0 – 1.0), used for authorization decisions.
+		- Permission thresholds for each level (e.g. low, medium, high) and the trust required for each.
+
+	- User requests access to a cloud resource by selecting a permission level (e.g. low, medium, high) and submitting.
+
+	- Authorization (DR-TBAC style):
+		- System checks whether user’s current trust score is greater than or equal to the threshold for the selected permission level.
+		- If trust >= threshold: access is granted; user’s trust is increased (e.g. +0.05, capped at 1.0).
+		- If trust < threshold: access is denied; user’s trust is decreased (e.g. -0.05, floored at 0.0).
+
+	- Each request is logged (user, permission level, outcome, trust before/after, threshold used).
+	- Token/session does not guarantee continuous access; each resource request is re-authorized using current trust and thresholds.
+
+
+5. Admin Dashboard
+
+	- Admin can view:
+		- All users with their current trust scores.
+		- Permission thresholds (level and required trust value).
+		- Authentication and authorization logs (e.g. last 100 entries): login, registration, service requests, grant/deny outcomes, trust before/after, timestamps.
+
+	- Admin login uses username/password only (no biometric or TOTP for admin).
+
+
+6. Security and Monitoring
+
+	- All biometric data is encrypted using AES encryption before storage.
+
+	- Action logs record:
+		- User identification.
+		- Action type (e.g. login, registration, service_request, grant, deny).
+		- Permission level and outcome (granted/denied).
+		- Trust before and after, threshold used.
+		- Timestamp and details.
+
+	- Failed authentication attempts are logged (e.g. failed login, failed fingerprint/TOTP/face).
+
+	- Multiple failed login attempts can result in temporary account lockout (e.g. after 5 failures).
+
+	- Admin dashboard provides read-only visibility into users, trust, thresholds, and logs for cloud resource security monitoring.
+
+
+7. Session Management
+
+	- User session expires after a period of inactivity (e.g. 15 minutes).
+
+	- User can logout, which invalidates the session and clears session data.
+
+	- Each cloud resource request is re-authorized based on current trust; a valid session alone does not guarantee access to a given permission level.

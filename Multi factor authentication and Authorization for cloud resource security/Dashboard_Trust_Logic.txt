@@ -1,0 +1,141 @@
+================================================================================
+     DASHBOARD & TRUST-BASED AUTHORIZATION – LOGIC, EXAMPLE & CALCULATIONS
+================================================================================
+
+1. WHAT THE USER DASHBOARD SHOWS
+--------------------------------
+- Welcome message (user name)
+- Current Trust Score: a single number between 0.0 and 1.0
+- Permission Thresholds: for each level (low, medium, high), the minimum trust
+  required to get access
+- A form to "Request Resource Access" by choosing a permission level and
+  submitting
+
+2. WHERE THE NUMBERS COME FROM
+------------------------------
+
+2.1 Current Trust Score
+- Stored in the database table: user_trust
+- Columns: user_id, trust_value (0.0 to 1.0)
+- When a user is first created, they get trust_value = 0.5 (default)
+- This value does NOT change when the user just views the dashboard.
+- It changes ONLY when the user clicks "Request Resource Access" and the
+  system processes the request (see Section 4).
+
+2.2 Permission Thresholds
+- Stored in the database table: thresholds
+- Columns: level (e.g. "low", "medium", "high"), threshold (a number 0.0–1.0)
+- Example default values:
+    level    | threshold
+    ---------+-----------
+    low      | 0.30
+    medium   | 0.50
+    high     | 0.70
+- These are fixed configuration values. They are NOT calculated from user
+  behaviour; they are set once (e.g. at DB init) and only change if an admin
+  or script updates the table.
+
+3. AUTHORIZATION RULE (HOW ACCESS IS DECIDED)
+---------------------------------------------
+When the user requests access to a resource with a given permission level:
+
+  ACCESS GRANTED   if   current_trust >= threshold for that level
+  ACCESS DENIED    if   current_trust <  threshold for that level
+
+Comparison is numeric. Example:
+- If current_trust = 0.45 and user requests "medium" (threshold 0.50):
+  0.45 < 0.50  →  ACCESS DENIED
+
+- If current_trust = 0.50 and user requests "medium" (threshold 0.50):
+  0.50 >= 0.50  →  ACCESS GRANTED
+
+4. HOW TRUST IS UPDATED AFTER EACH REQUEST
+------------------------------------------
+After the system decides "granted" or "denied", it updates the user's trust:
+
+- If ACCESS WAS GRANTED:
+    new_trust = old_trust + 0.05   (capped at 1.0)
+  Example: 0.48 + 0.05 = 0.53
+
+- If ACCESS WAS DENIED:
+    new_trust = old_trust - 0.05   (floored at 0.0)
+  Example: 0.48 - 0.05 = 0.43
+
+This new value is saved in user_trust and is what the user sees as "Current
+Trust Score" the next time they open the dashboard.
+
+5. WORKED EXAMPLE WITH CALCULATIONS
+-----------------------------------
+
+Assume thresholds:
+  low    = 0.30
+  medium = 0.50
+  high   = 0.70
+
+User "Alice" has just registered. Her initial trust = 0.50.
+
+--- Step 1: Alice opens dashboard ---
+  Displayed:
+    Current Trust Score: 0.50
+    Threshold low:    0.30  (Trust ≥ 0.30 required)
+    Threshold medium: 0.50  (Trust ≥ 0.50 required)
+    Threshold high:   0.70  (Trust ≥ 0.70 required)
+
+--- Step 2: Alice requests "low" ---
+  current_trust = 0.50
+  threshold(low) = 0.30
+  Check: 0.50 >= 0.30  →  YES  →  ACCESS GRANTED
+
+  Trust update (granted):
+    new_trust = 0.50 + 0.05 = 0.55
+  Saved: user_trust.trust_value = 0.55
+
+--- Step 3: Alice requests "high" ---
+  current_trust = 0.55  (updated from step 2)
+  threshold(high) = 0.70
+  Check: 0.55 >= 0.70  →  NO  →  ACCESS DENIED
+
+  Trust update (denied):
+    new_trust = 0.55 - 0.05 = 0.50
+  Saved: user_trust.trust_value = 0.50
+
+--- Step 4: Alice requests "medium" ---
+  current_trust = 0.50
+  threshold(medium) = 0.50
+  Check: 0.50 >= 0.50  →  YES  →  ACCESS GRANTED
+
+  Trust update (granted):
+    new_trust = 0.50 + 0.05 = 0.55
+  Saved: user_trust.trust_value = 0.55
+
+--- Step 5: Alice opens dashboard again ---
+  Displayed:
+    Current Trust Score: 0.55
+    (Thresholds unchanged: low 0.30, medium 0.50, high 0.70)
+
+6. SUMMARY TABLE (EXAMPLE)
+--------------------------
+  Action                    | trust_before | level  | threshold | result  | trust_after
+  --------------------------+--------------+--------+-----------+---------+-------------
+  Request "low"              | 0.50         | low    | 0.30      | granted | 0.55
+  Request "high"             | 0.55         | high   | 0.70      | denied  | 0.50
+  Request "medium"           | 0.50         | medium | 0.50      | granted | 0.55
+
+7. EDGE CASES
+-------------
+- Trust at 1.0 and access granted: new_trust = min(1.0, 1.0 + 0.05) = 1.0 (cap).
+- Trust at 0.0 and access denied: new_trust = max(0.0, 0.0 - 0.05) = 0.0 (floor).
+- New user with no row in user_trust: code treats trust as 0.5 when reading.
+
+8. WHERE THIS HAPPENS IN CODE
+-----------------------------
+- Reading trust:        storage/db.py  → get_user_trust(user_id)
+- Reading thresholds:  storage/db.py  → get_all_thresholds()
+- Deciding access:     app.py         → check_authorization(user_id, permission_level)
+- Updating trust:      storage/db.py  → update_trust_on_grant() / update_trust_on_deny()
+- Dashboard display:   templates/dashboard.html (trust, thresholds from backend)
+- Request handling:    app.py         → request_service() (POST /request-service)
+
+================================================================================
+                              END OF DOCUMENT
+================================================================================
